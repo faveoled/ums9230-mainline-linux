@@ -1,0 +1,450 @@
+diff --git a/arch/arm64/boot/dts/sprd/ums9230-realme-rmx3511.dts b/arch/arm64/boot/dts/sprd/ums9230-realme-rmx3511.dts
+index b61ebd850..26d357059 100644
+--- a/arch/arm64/boot/dts/sprd/ums9230-realme-rmx3511.dts
++++ b/arch/arm64/boot/dts/sprd/ums9230-realme-rmx3511.dts
+@@ -36,7 +36,8 @@ chosen {
+ 		#size-cells = <2>;
+ 		ranges;
+ 
+-		bootargs = "console=tty0 clk_ignore_unused pd_ignore_unused regulator_ignore_unused pmos.nosplash";
++		bootargs = "console=tty0 clk_ignore_unused pd_ignore_unused regulator_ignore_unused pmos.nosplash pmos.debug-shell";
++
+ 
+ 		framebuffer: framebuffer@9e000000 {
+ 			compatible = "simple-framebuffer";
+@@ -55,6 +56,16 @@ memory@80000000 {
+ 
+ 	reserved-memory {
+ 
++		ramoops@b6100000 {
++		    compatible = "ramoops";
++		    reg = <0x0 0xb6100000 0x0 0x00100000>;
++		    no-map;
++
++		    record-size = <0x00080000>;
++		    console-size = <0x00040000>;
++		    ftrace-size  = <0x00020000>;
++		    pmsg-size    = <0x00020000>;
++		};
+ 
+ 		framebuffer_region: memory@9e000000 {
+ 			reg = <0 0x9e000000 0 (1080 * 2408 * 4)>;
+@@ -94,38 +105,41 @@ key-volumedown {
+ 			gpios = <&ap_gpio 124 GPIO_ACTIVE_LOW>;
+ 			linux,code = <KEY_VOLUMEDOWN>;
+ 		};
++	};
+ 
+-		sprd_marlin3 {
+-			compatible = "unisoc,marlin3lite_sdio";
+-			m2-wakeup-ap-gpios = <&ap_gpio 53 GPIO_ACTIVE_HIGH>;
+-			reset-gpios = <&ap_gpio 177 GPIO_ACTIVE_HIGH>;
+-			enable-gpios = <&ap_gpio 116 GPIO_ACTIVE_HIGH>;
+-			m2-to-ap-irq-gpios = <&ap_gpio 52 GPIO_ACTIVE_HIGH>;
+-			avdd12-supply = <&vddwcn>;
+-			avdd33-supply = <&vddwifipa>;
+-			dcxo18-supply = <&vddsim2>;
+-			xtal-26m-clk-type = "TSX";
+-			clock-names = "clk_32k", "source", "enable";
+-			clocks = <&aon_clk 4>, <&ext_32k>;
+-			extcon = <&sdio1>;
+-			sdhci-name = <&sdio1>;
+-			sprd,btwf-file-name = "/dev/block/by-name/wcnmodem";
+-			sprd,gnss-file-name = "/vendor/firmware/gnssmodem.bin";
+-			adma-tx;
+-			adma-rx;
+-
+-			wlan {
+-				compatible = "sprd,sc2355-sdio-wifi";
+-			};
++	sprd_marlin3 {
++		compatible = "unisoc,marlin3lite_sdio";
++		m2-wakeup-ap-gpios = <&ap_gpio 53 GPIO_ACTIVE_LOW>;
++		reset-gpios = <&ap_gpio 177 GPIO_ACTIVE_LOW>;
++		enable-gpios = <&ap_gpio 116 GPIO_ACTIVE_LOW>;
++		m2-to-ap-irq-gpios = <&ap_gpio 52 GPIO_ACTIVE_LOW>;
++		avdd12-supply = <&vddwcn>;
++		avdd33-supply = <&vddwifipa>;
++		dcxo18-supply = <&vddsim2>;
++		xtal-26m-clk-type = "TSX";
++		avdd12-bound-wbreq = <0x1AC8 0x1000 0x0 0x1000>;
++		avdd33-bound-wbreq = <0x1ACC 0x0004 0x0 0x0004>;
++		clock-names = "clk_32k", "source", "enable";
++		clocks = <&aon_clk 4>, <&ext_32k>, <&aon_gate 6>;
++		extcon = <&sdio1>;
++		sdhci-name = <&sdio1>;
++		sprd,btwf-file-name = "/dev/block/by-name/wcnmodem";
++		sprd,gnss-file-name = "/vendor/firmware/gnssmodem.bin";
++		adma-tx;
++		adma-rx;
++
++		wlan {
++			compatible = "sprd,sc2355-sdio-wifi";
++		};
+ 
+-			gnss {
+-				compatible = "sprd,gnss";
+-			};
++		gnss {
++			compatible = "sprd,gnss";
+ 		};
+ 	};
+ };
+ 
+ 
++
+ &hsphy {
+ 	status = "okay";
+ 
+@@ -167,6 +181,7 @@ &sdio1 {
+ 	no-mmc;
+ 	no-sd;
+ 	sprd,sdio-adma;
++	sprd,name = "sdio_wifi";
+ 	sd-uhs-sdr50;
+ 	sd-uhs-sdr104;
+ 	sprd,phy-delay-sd-uhs-sdr50 = <0x7f 0x7f 0x8f 0x8f>;
+@@ -206,7 +221,6 @@ &disp {
+ 
+ &dpu {
+ 	status = "okay";
+-
+ 	memory-region = <&framebuffer_region>;
+ };
+ 
+diff --git a/drivers/mmc/host/sdhci-sprd.c b/drivers/mmc/host/sdhci-sprd.c
+index 3892851c6..493e84dfb 100644
+--- a/drivers/mmc/host/sdhci-sprd.c
++++ b/drivers/mmc/host/sdhci-sprd.c
+@@ -90,6 +90,7 @@ struct sdhci_sprd_host {
+ 	u32 base_rate;
+ 	int flags; /* backup of host attribute */
+ 	u32 phy_delay[MMC_TIMING_MMC_HS400 + 2];
++	const char *device_name;
+ };
+ 
+ enum sdhci_sprd_tuning_type {
+@@ -291,6 +292,7 @@ static void sdhci_sprd_enable_phy_dll(struct sdhci_host *host)
+ 
+ static void sdhci_sprd_set_clock(struct sdhci_host *host, unsigned int clock)
+ {
++	struct sdhci_sprd_host *sprd_host = TO_SPRD_HOST(host);
+ 	bool en = false, clk_changed = false;
+ 
+ 	if (clock == 0) {
+@@ -299,8 +301,12 @@ static void sdhci_sprd_set_clock(struct sdhci_host *host, unsigned int clock)
+ 		sdhci_sprd_sd_clk_off(host);
+ 		_sdhci_sprd_set_clock(host, clock);
+ 
+-		if (clock <= 400000)
++		if (clock <= 400000) {
+ 			en = true;
++			if (sprd_host->device_name &&
++			    !strcmp(sprd_host->device_name, "sdio_wifi"))
++				sdhci_writel(host, 0, SDHCI_SPRD_REG_32_DLL_DLY);
++		}
+ 		sdhci_sprd_set_dll_invert(host, SDHCI_SPRD_BIT_CMD_DLY_INV |
+ 					  SDHCI_SPRD_BIT_POSRD_DLY_INV, en);
+ 		clk_changed = true;
+@@ -798,6 +804,11 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
+ 	sprd_host = TO_SPRD_HOST(host);
+ 	sdhci_sprd_phy_param_parse(sprd_host, pdev->dev.of_node);
+ 
++	ret = of_property_read_string(pdev->dev.of_node, "sprd,name",
++				       &sprd_host->device_name);
++	if (ret)
++		sprd_host->device_name = NULL;
++
+ 	sprd_host->pinctrl = devm_pinctrl_get(&pdev->dev);
+ 	if (!IS_ERR(sprd_host->pinctrl)) {
+ 		sprd_host->pins_uhs =
+diff --git a/drivers/net/wireless/unisoc/Kconfig b/drivers/net/wireless/unisoc/Kconfig
+index 3f73dd1d6..92615b68a 100644
+--- a/drivers/net/wireless/unisoc/Kconfig
++++ b/drivers/net/wireless/unisoc/Kconfig
+@@ -10,13 +10,12 @@ config WLAN_VENDOR_UNISOC
+ 	  questions about these cards. If you say Y, you will be asked for
+ 	  your specific card in the following questions.
+ 
+-if WLAN_VENDOR_UNISOC
+-
+ config SC23XX_CORE
+ 	tristate
+ 
+ config SC23XX_SIPC
+ 	tristate "Unisoc UMW26xx/SC23xx series integrated WiFi support"
++	depends on WLAN_VENDOR_UNISOC
+ 	depends on CFG80211
+ 	depends on RPMSG
+ 	select SC23XX_CORE
+@@ -25,4 +24,17 @@ config SC23XX_SIPC
+ 	  integrated wireless controller combined with an SC23xx-series
+ 	  chip.
+ 
+-endif
++config SPRDC_WCN_SDIO
++	tristate "Unisoc Marlin3Lite SDIO WCN support"
++	depends on WLAN_VENDOR_UNISOC
++	depends on CFG80211
++	select SC23XX_CORE
++	help
++	  Say Y here to support Wi-Fi on Unisoc SoCs with an SDIO-connected
++	  Marlin3Lite WCN chip (SC2355).
++
++	  This driver provides power management for the WCN chip and an SDIO
++	  bus implementation for the sc23xx wireless core.
++
++	  To compile this driver as a module, choose M here: the module will
++	  be called sprdwcn-sdio.
+diff --git a/drivers/net/wireless/unisoc/Makefile b/drivers/net/wireless/unisoc/Makefile
+index 2fac56e7e..c8ee421c8 100644
+--- a/drivers/net/wireless/unisoc/Makefile
++++ b/drivers/net/wireless/unisoc/Makefile
+@@ -2,3 +2,4 @@ sc23xx_wlan-y			+= cmd.o main.o reorder.o txrx.o vif.o
+ obj-$(CONFIG_SC23XX_CORE)	+= sc23xx_wlan.o
+ sc23xx_wlan_sipc-y		+= sipc.o
+ obj-$(CONFIG_SC23XX_SIPC)	+= sc23xx_wlan_sipc.o
++obj-$(CONFIG_SPRDC_WCN_SDIO)	+= sprdwcn/
+diff --git a/drivers/net/wireless/unisoc/sprdwcn/Makefile b/drivers/net/wireless/unisoc/sprdwcn/Makefile
+index e5912b452..78bbed21e 100644
+--- a/drivers/net/wireless/unisoc/sprdwcn/Makefile
++++ b/drivers/net/wireless/unisoc/sprdwcn/Makefile
+@@ -1,4 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ 
+-sprdwcn-objs			:= marlin3.o sdio.o
+-obj-$(CONFIG_SPRDC_WCN_SDIO)	+= sprdwcn.o
++ccflags-y				:= -I$(srctree)/drivers/net/wireless/unisoc
++
++obj-$(CONFIG_SPRDC_WCN_SDIO)	+= marlin3.o sdio.o
+diff --git a/drivers/net/wireless/unisoc/sprdwcn/marlin3.c b/drivers/net/wireless/unisoc/sprdwcn/marlin3.c
+index bc295c84d..299f37cdc 100644
+--- a/drivers/net/wireless/unisoc/sprdwcn/marlin3.c
++++ b/drivers/net/wireless/unisoc/sprdwcn/marlin3.c
+@@ -10,13 +10,22 @@
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/gpio/consumer.h>
++#include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
++#include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+ 
++struct power_setting {
++	unsigned int reg;
++	unsigned int wakeup_mask;
++	unsigned int wakeup_val;
++	unsigned int bound_mask;
++};
++
+ struct sprdwcn_marlin3 {
+ 	struct device *dev;
+ 	struct gpio_desc *en_gpio;
+@@ -29,10 +38,50 @@ struct sprdwcn_marlin3 {
+ 	struct clk *clk_32k;
+ 	struct clk *clk_source;
+ 	struct clk *clk_enable;
++	struct regmap *pmu;
++	struct power_setting *avdd12_bound;
++	struct power_setting *avdd33_bound;
+ 	bool powered;
+ 	struct mutex lock;
+ };
+ 
++static struct power_setting *
++sprdwcn_marlin3_parse_power_setting(struct platform_device *pdev,
++				     const char *prop)
++{
++	struct power_setting *setting;
++	u32 vals[4];
++	int ret;
++
++	setting = devm_kzalloc(&pdev->dev, sizeof(*setting), GFP_KERNEL);
++	if (!setting)
++		return NULL;
++
++	ret = of_property_read_u32_array(pdev->dev.of_node, prop, vals, 4);
++	if (ret)
++		return NULL;
++
++	setting->reg = vals[0];
++	setting->wakeup_mask = vals[1];
++	setting->wakeup_val = vals[2];
++	setting->bound_mask = vals[3];
++
++	return setting;
++}
++
++static void sprdwcn_marlin3_power_setting(struct sprdwcn_marlin3 *marlin,
++					   struct power_setting *setting)
++{
++	unsigned int regval;
++
++	if (!marlin->pmu || !setting)
++		return;
++
++	regmap_read(marlin->pmu, setting->reg, &regval);
++	regval = (regval & ~setting->wakeup_mask) | setting->wakeup_val;
++	regmap_write(marlin->pmu, setting->reg, regval);
++}
++
+ static int sprdwcn_marlin3_power_on(struct sprdwcn_marlin3 *marlin)
+ {
+ 	int ret;
+@@ -85,9 +134,16 @@ static int sprdwcn_marlin3_power_on(struct sprdwcn_marlin3 *marlin)
+ 		}
+ 	}
+ 
++	/* PMIC register writes to configure WCN power rails */
++	sprdwcn_marlin3_power_setting(marlin, marlin->avdd12_bound);
++	sprdwcn_marlin3_power_setting(marlin, marlin->avdd33_bound);
++
+ 	gpiod_set_value(marlin->en_gpio, 1);
+ 	usleep_range(500, 1000);
+ 
++	/* Reset toggle: assert reset, then deassert */
++	gpiod_set_value(marlin->rst_gpio, 0);
++	msleep(10);
+ 	gpiod_set_value(marlin->rst_gpio, 1);
+ 	usleep_range(500, 1000);
+ 
+@@ -204,6 +260,15 @@ static int sprdwcn_marlin3_probe(struct platform_device *pdev)
+ 		return PTR_ERR(marlin->clk_enable);
+ 	}
+ 
++	marlin->pmu = syscon_regmap_lookup_by_compatible("sprd,ums9230-glbregs");
++	if (IS_ERR(marlin->pmu))
++		marlin->pmu = NULL;
++
++	marlin->avdd12_bound = sprdwcn_marlin3_parse_power_setting(pdev,
++							  "avdd12-bound-wbreq");
++	marlin->avdd33_bound = sprdwcn_marlin3_parse_power_setting(pdev,
++							  "avdd33-bound-wbreq");
++
+ 	ret = sprdwcn_marlin3_power_on(marlin);
+ 	if (ret)
+ 		return ret;
+diff --git a/drivers/net/wireless/unisoc/sprdwcn/sdio.c b/drivers/net/wireless/unisoc/sprdwcn/sdio.c
+index 5e6d45859..4470c26c1 100644
+--- a/drivers/net/wireless/unisoc/sprdwcn/sdio.c
++++ b/drivers/net/wireless/unisoc/sprdwcn/sdio.c
+@@ -14,6 +14,7 @@
+ #include <linux/of_device.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/scatterlist.h>
+ #include <linux/skbuff.h>
+ #include <linux/string.h>
+@@ -146,6 +147,92 @@ static const struct sc23xx_bus_ops sprd_sdio_bus_ops = {
+ 	.tx_data = sprd_sdio_tx_data,
+ };
+ 
++static int sprd_sdio_init_card(struct sprd_sdio *sdio)
++{
++	struct mmc_command cmd = {};
++	int ret;
++
++	/* Give the WCN chip time to boot after power-on */
++	msleep(500);
++
++	/* Manually power up the SDIO host — mmc_detect_change triggers a
++	 * rescan that powers up, tries CMD5, fails, and powers back down.
++	 * We need the host powered when we send our own CMD5. */
++	sprd_mmc_claim_host(sdio->mmc);
++
++	dev_info(sdio->dev, "vmmc=%p vqmmc=%p ops=%p set_ios=%p\n",
++		 sdio->mmc->supply.vmmc, sdio->mmc->supply.vqmmc,
++		 sdio->mmc->ops, sdio->mmc->ops ? sdio->mmc->ops->set_ios : NULL);
++
++	if (sdio->mmc->supply.vmmc) {
++		ret = regulator_set_voltage(sdio->mmc->supply.vmmc, 3300000, 3300000);
++		dev_info(sdio->dev, "vmmc set_voltage: %d\n", ret);
++		ret = regulator_enable(sdio->mmc->supply.vmmc);
++		dev_info(sdio->dev, "vmmc enable: %d\n", ret);
++	}
++	if (sdio->mmc->supply.vqmmc) {
++		ret = regulator_enable(sdio->mmc->supply.vqmmc);
++		dev_info(sdio->dev, "vqmmc enable: %d\n", ret);
++	}
++
++	/*
++	 * Start the SD clock as part of the power-up: without a running
++	 * clock the first CMD5 is never clocked and the host times out
++	 * with -ETIMEDOUT (-110). Keep the host claimed between setting
++	 * the clock and sending CMD5 so the clock is not stopped by
++	 * runtime PM autosuspend in between.
++	 */
++	sdio->mmc->ios.power_mode = MMC_POWER_UP;
++	sdio->mmc->ios.clock = sdio->mmc->f_init ?: 400000;
++	sdio->mmc->ops->set_ios(sdio->mmc, &sdio->mmc->ios);
++	msleep(10);
++
++	/* CMD5 (SDIO) - query card, arg=0 */
++	cmd.opcode = 5;
++	cmd.arg = 0;
++	cmd.flags = MMC_RSP_R4 | MMC_CMD_AC;
++
++	ret = mmc_wait_for_cmd(sdio->mmc, &cmd, 3);
++	if (ret) {
++		dev_err(sdio->dev, "CMD5 (SDIO) failed: %d\n", ret);
++		goto out;
++	}
++
++	dev_info(sdio->dev, "CMD5 resp: 0x%08x\n", cmd.resp[0]);
++
++	/* CMD5 with OCR to power up the card (3.0-3.4V) */
++	cmd.opcode = 5;
++	cmd.arg = 0x00ff8000;
++	cmd.flags = MMC_RSP_R4 | MMC_CMD_AC;
++
++	ret = mmc_wait_for_cmd(sdio->mmc, &cmd, 0);
++	if (ret) {
++		dev_err(sdio->dev, "CMD5 (power up) failed: %d\n", ret);
++		goto out;
++	}
++
++	/* CMD52 - enable I/O function 1 (CCCR IOEx reg 0x02, bit 1) */
++	cmd.opcode = 52;
++	cmd.arg = 0x80000000;	/* write */
++	cmd.arg |= 0 << 28;	/* function 0 */
++	cmd.arg |= 0x02 << 9;	/* register 0x02 (IOEx) */
++	cmd.arg |= 0x02;	/* enable I/O function 1 */
++	cmd.flags = MMC_RSP_R5 | MMC_CMD_AC;
++
++	ret = mmc_wait_for_cmd(sdio->mmc, &cmd, 0);
++	if (ret) {
++		dev_err(sdio->dev, "CMD52 (enable fn1) failed: %d\n", ret);
++		goto out;
++	}
++
++	dev_info(sdio->dev, "SDIO card initialized (fn1 enabled)\n");
++	ret = 0;
++
++out:
++	mmc_release_host(sdio->mmc);
++	return ret;
++}
++
+ static int sprd_sdio_probe(struct platform_device *pdev)
+ {
+ 	struct device *parent = pdev->dev.parent;
+@@ -206,6 +293,14 @@ static int sprd_sdio_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, sdio);
+ 
++	/* Initialize the SDIO card (CMD5 + CMD52 to enable I/O fn1) */
++	ret = sprd_sdio_init_card(sdio);
++	if (ret) {
++		dev_err(&pdev->dev, "failed to init SDIO card: %d\n", ret);
++		sc23xx_free_device(sdev);
++		return ret;
++	}
++
+ 	ret = sc23xx_register_device(sdev);
+ 	if (ret) {
+ 		dev_err(&pdev->dev, "failed to register sc23xx device: %d\n", ret);
